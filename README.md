@@ -1,8 +1,17 @@
 # 歇一会 · Take a Break
 
-等 Codex 写完代码的时候，刷一会儿抖音。有一个对话完成回复，Mac 就会自动请求退出抖音桌面版。
+等 Codex 写代码时，想刷会儿抖音？从 Mac 菜单栏点开咖啡杯，就能打开抖音桌面版。任意一个对话完成回复，「歇一会」就会自动请求退出抖音。
 
-「歇一会」是一款用 Swift 编写的 macOS 菜单栏应用。你决定什么时候打开抖音，工具负责在回复完成时提醒你回到工作。
+<p align="center">
+  <a href="https://github.com/sdnylc/take-a-break/raw/refs/heads/main/docs/media/take-a-break.mp4">
+    <img src="docs/media/take-a-break.webp" width="315" height="560" alt="歇一会竖屏演示：发送 Codex 任务，从菜单栏打开抖音，回复完成后抖音自动退出">
+  </a>
+</p>
+
+<p align="center">
+  25 秒模拟录屏 · 静音循环预览<br>
+  <a href="https://github.com/sdnylc/take-a-break/raw/refs/heads/main/docs/media/take-a-break.mp4">下载有声宣传片（MP4，1080 × 1920，约 8 MB）</a>
+</p>
 
 > **退出范围是整个抖音桌面应用。** 如果你正在直播、编辑内容或有未保存的操作，请先在咖啡杯菜单里选择「暂停监听」。浏览器里的抖音网页不受影响。
 
