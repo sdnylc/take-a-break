@@ -4,6 +4,19 @@ import SQLite3
 @main
 struct Tests {
     static func main() throws {
+        let suite = "RestBreakTests-" + UUID().uuidString
+        let preferences = UserDefaults(suiteName:suite)!
+        defer { preferences.removePersistentDomain(forName:suite) }
+        precondition(CompletionMode.load(from:preferences) == .quit)
+        for choice in [CompletionMode.pause, .quit] {
+            choice.save(to:preferences)
+            precondition(CompletionMode.load(from:UserDefaults(suiteName:suite)!) == choice)
+        }
+        precondition(ActionResult.pauseResponse("done\n") == .paused)
+        precondition(ActionResult.pauseResponse("paused") == .alreadyPaused)
+        precondition(ActionResult.pauseResponse("unavailable") == .unavailable)
+        precondition(ActionResult.pauseResponse("unexpected") == .unsupported)
+        print("mode defaults, persistence and pause status passed")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at:folder) }
@@ -70,7 +83,7 @@ struct Tests {
             var ready = false
             let watcher = RemoteMonitor(host: host) { status, _ in
                 print(status)
-                ready = status.contains("正在监听")
+                ready = status == .online
             }
             watcher.start()
             for _ in 0..<100 where !ready {
@@ -78,6 +91,27 @@ struct Tests {
             }
             watcher.stop()
             if !ready { exit(1) }
+        }
+        if CommandLine.arguments.contains("--pause-test") {
+            guard let target = NSRunningApplication.runningApplications(withBundleIdentifier:douyinID).first
+            else { print("start playback in Douyin first"); exit(1) }
+            var responses = [ActionResult]()
+            for n in 0...1 {
+                let timestamp = Int64(Date().timeIntervalSince1970)
+                sql("INSERT INTO thread_turns VALUES ('b','pause\(n)','completed',\(timestamp))")
+                let hits = try monitor.poll()
+                precondition(hits.count == 1)
+                applyMode(.pause, at: hits[0]) { status in
+                    responses.append(status)
+                    print(status.rawValue)
+                }
+                let deadline = Date().addingTimeInterval(5)
+                while responses.count == n && Date() < deadline {
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow:0.1))
+                }
+                guard !target.isTerminated, responses.count == n+1,
+                      responses[n] == (n == 0 ? .paused : .alreadyPaused) else { exit(1) }
+            }
         }
         if CommandLine.arguments.contains("--douyin-test") {
             let ws = NSWorkspace.shared
@@ -95,7 +129,7 @@ struct Tests {
                     DispatchQueue.main.asyncAfter(deadline:.now()+0.2) {
                         let hits = try! monitor.poll()
                         if hits.isEmpty { _ = target.terminate(); print("missing test event"); exit(1) }
-                        closeDouyin(at:hits[0]) { status in
+                        applyMode(.quit, at:hits[0]) { status in
                             print(status.rawValue, Date().timeIntervalSince(t0))
                             if status == .done { exit(0) }
                             if status == .declined || status == .absent { exit(1) }

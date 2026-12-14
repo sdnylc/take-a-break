@@ -7,10 +7,13 @@ struct MonitorError: Error, CustomStringConvertible {
 }
 
 enum MonitorFiles {
-    static func read(_ name: String) throws -> String {
+    static func url(_ name: String) -> URL {
         let base = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.resourceURL! :
             URL(fileURLWithPath: "Resources", isDirectory: true)
-        return try String(contentsOf: base.appendingPathComponent(name), encoding: .utf8)
+        return base.appendingPathComponent(name)
+    }
+    static func read(_ name: String) throws -> String {
+        try String(contentsOf: url(name), encoding: .utf8)
     }
     static let query = Result { try read("completed.sql") }
 }

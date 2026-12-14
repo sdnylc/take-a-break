@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import ServiceManagement
 
 let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
@@ -23,15 +24,12 @@ if let flag = CommandLine.arguments.dropFirst().first,
 
 let app = NSApplication.shared
 
-final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class Controller: NSObject, NSApplicationDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    let state = NSMenuItem()
-    let sshState = NSMenuItem()
+    let panel = PanelState()
+    let popover = NSPopover()
     let host = UserDefaults.standard.string(forKey: "SSHHost") ?? ""
     var remote: RemoteMonitor?
-    let last = NSMenuItem()
-    let toggle = NSMenuItem()
-    let login = NSMenuItem()
     let queue = DispatchQueue(label:"local.rest.history",qos:.userInitiated)
     var timer: DispatchSourceTimer?
     var active = false
@@ -40,40 +38,30 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func icon(_ name: String) {
         item.button?.image = NSImage(systemSymbolName:name, accessibilityDescription:"歇一会")
-        item.button?.toolTip = "歇一会 · " + state.title
+        item.button?.toolTip = active ? "歇一会 · 本机" + panel.local.label : "歇一会 · 监听已暂停"
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let menu = NSMenu()
-        menu.delegate = self
-        func add(_ title:String, _ fn:Selector? = nil, _ entry:NSMenuItem = NSMenuItem()) {
-            entry.title = title
-            entry.target = self
-            entry.action = fn
-            menu.addItem(entry)
-        }
-        add("歇一会", nil, state)
-        if !host.isEmpty {
-            add("SSH · 正在连接", nil, sshState)
-            sshState.toolTip = host
-        }
-        add("任一对话完成后，退出整个抖音")
-        add("本次启动后还没有对话完成", nil, last)
-        menu.addItem(.separator())
-        add("打开抖音", #selector(openDouyin))
-        add("暂停监听", #selector(switchMode), toggle)
-        add("登录时启动", #selector(changeLogin), login)
-        menu.addItem(.separator())
-        add("退出歇一会", #selector(quit))
-        item.menu = menu
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: PanelView(
+            state: panel, listen: switchMode, changeLogin: changeLogin,
+            launch: openDouyin, quit: quit))
+        item.button?.target = self
+        item.button?.action = #selector(showPanel)
         switchMode()
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    @objc func showPanel() {
+        guard let button = item.button else { return }
+        if popover.isShown { popover.performClose(nil); return }
+        panel.login = SMAppService.mainApp.status == .enabled
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
     }
 
-    @objc func changeLogin() {
+    func changeLogin() {
+        defer { panel.login = SMAppService.mainApp.status == .enabled }
         let service = SMAppService.mainApp
         do {
             if service.status == .enabled { try service.unregister() }
@@ -91,11 +79,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func openDouyin() {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:douyinID) else {
-            last.title = "未找到抖音桌面版"
+            panel.record("未找到抖音桌面版", warning: true)
             return
         }
+        popover.performClose(nil)
         NSWorkspace.shared.openApplication(at:url, configuration:.init()) { _, error in
-            if error != nil { DispatchQueue.main.async { self.last.title = "抖音打开失败" } }
+            if error != nil { DispatchQueue.main.async { self.panel.record("抖音打开失败", warning: true) } }
         }
     }
 
@@ -109,35 +98,39 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard active, abs(Date().timeIntervalSince1970 - Double(end)) < 6 else { return }
         action += 1
         let id = action
-        closeDouyin(at:end) { result in
+        applyMode(panel.mode, at: end) { result in
             guard self.action == id else { return }
             let time = Date().formatted(date:.omitted, time:.shortened)
-            self.last.title = "\(time) · \(source) · \(result.rawValue)"
-            if result == .declined && self.active { self.icon("exclamationmark.triangle") }
+            self.panel.record("\(time) · \(source) · \(result.rawValue)", warning: result.warning)
+            if self.active { self.refreshIcon() }
         }
     }
 
-    @objc func switchMode() {
+    func refreshIcon() {
+        if !active { icon("pause.circle") }
+        else if case .issue = panel.local { icon("exclamationmark.triangle") }
+        else if case .issue = panel.ssh { icon("exclamationmark.triangle") }
+        else { icon(panel.local == .online ? "cup.and.saucer.fill" : "cup.and.saucer") }
+    }
+
+    func switchMode() {
         active.toggle()
         generation += 1
         timer?.cancel()
         timer = nil
         remote?.stop()
         remote = nil
-        sshState.title = "SSH · 已暂停"
-        toggle.title = active ? "暂停监听" : "恢复监听"
-        if !active {
-            state.title = "已暂停 · 不会退出抖音"
-            icon("pause.circle")
-            return
-        }
-        state.title = "正在连接 Codex…"
-        icon("cup.and.saucer")
+        panel.active = active
+        panel.local = active ? .waiting : .stopped
+        panel.ssh = host.isEmpty ? nil : panel.local
+        refreshIcon()
+        guard active else { return }
         let token = generation
         if !host.isEmpty {
             remote = RemoteMonitor(host: host) { [weak self] status, end in
                 guard let self, self.generation == token else { return }
-                self.sshState.title = status
+                self.panel.ssh = status
+                self.refreshIcon()
                 if let end { self.completed(end, source: "SSH") }
             }
             remote?.start()
@@ -153,8 +146,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 wasOK = true
                 DispatchQueue.main.async {
                     guard self.generation == token else { return }
-                    self.state.title = "本机 · 正在监听 Codex"
-                    self.icon("cup.and.saucer.fill")
+                    self.panel.local = .online
+                    self.refreshIcon()
                     if let end = events.max() { self.completed(end, source: "本机") }
                 }
             } catch {
@@ -163,8 +156,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let message = String(describing:error)
                 DispatchQueue.main.async {
                     guard self.generation == token else { return }
-                    self.state.title = "\(message) · 正在重试"
-                    self.icon("exclamationmark.triangle")
+                    self.panel.local = .issue("\(message) · 正在重试")
+                    self.refreshIcon()
                 }
             }
         }

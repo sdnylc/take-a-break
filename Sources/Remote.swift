@@ -25,7 +25,7 @@ struct RemoteClock {
 // Lifecycle, menu updates and event delivery all run on the main queue.
 final class RemoteMonitor {
     let host: String
-    private let report: (String, Int64?) -> Void
+    private let report: (Connection, Int64?) -> Void
     private var process: Process?
     private var input: Pipe?
     private var timer: Timer?
@@ -34,7 +34,7 @@ final class RemoteMonitor {
     private var retry = Date.distantPast
     private var backoff: Double = 5
 
-    init(host: String, report: @escaping (String, Int64?) -> Void) {
+    init(host: String, report: @escaping (Connection, Int64?) -> Void) {
         self.host = host
         self.report = report
     }
@@ -64,7 +64,7 @@ final class RemoteMonitor {
         disconnect()
         retry = Date().addingTimeInterval(backoff)
         backoff = min(backoff * 2, 60)
-        report("SSH · 已断开，正在重试", nil)
+        report(.issue("SSH 已断开，正在重试"), nil)
     }
 
     private func tick() {
@@ -74,8 +74,8 @@ final class RemoteMonitor {
         }
         guard Date() >= retry else { return }
         guard host.range(of: #"^[a-zA-Z0-9_][a-zA-Z0-9_.@:-]*$"#, options: .regularExpression) != nil
-        else { stop(); report("SSH · 请检查主机别名", nil); return }
-        report("SSH · 正在连接", nil)
+        else { stop(); report(.issue("请检查 SSH 主机别名"), nil); return }
+        report(.waiting, nil)
         do {
             let code = try MonitorFiles.read("watch.py")
                 .replacingOccurrences(of: "__COMPLETED_SQL__", with: MonitorFiles.query.get())
@@ -128,6 +128,6 @@ final class RemoteMonitor {
         guard clock.connected else { return }
         lastPacket = now
         backoff = 5
-        if first || event != nil { report("SSH · 正在监听 Codex", event) }
+        if first || event != nil { report(.online, event) }
     }
 }
