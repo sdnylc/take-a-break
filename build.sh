@@ -9,6 +9,7 @@ swift Tools/Icon.swift "$tmp/Rest.iconset"
 iconutil -c icns "$tmp/Rest.iconset" -o "$dst/Contents/Resources/Rest.icns"
 plutil -lint Resources/Info.plist
 cp Resources/Info.plist "$dst/Contents/"
+cp Resources/{watch.py,completed.sql} "$dst/Contents/Resources/"
 swiftc -O -target arm64-apple-macosx14.0 Sources/*.swift -o "$dst/Contents/MacOS/RestBreak"
 codesign --force --sign - "$dst"
 codesign --verify --strict "$dst"

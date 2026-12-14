@@ -27,8 +27,8 @@ struct Tests {
         PRAGMA journal_mode=WAL;
         ATTACH DATABASE '\(folder.appendingPathComponent("state_5.sqlite").path)' AS meta;
         PRAGMA meta.journal_mode=WAL;
-        CREATE TABLE meta.threads(id TEXT, thread_source TEXT, source TEXT, agent_path TEXT);
-        INSERT INTO meta.threads VALUES ('a','user','vscode',NULL),('b','user','vscode',NULL),('s','user','vscode','agent'),('x','automation','vscode',NULL);
+        CREATE TABLE meta.threads(id TEXT, thread_source TEXT, source TEXT, agent_path TEXT, rollout_path TEXT);
+        INSERT INTO meta.threads(id,thread_source,source,agent_path) VALUES ('a','user','vscode',NULL),('b','user','vscode',NULL),('s','user','vscode','agent'),('x','automation','vscode',NULL);
         CREATE TABLE thread_turns(thread_id TEXT,turn_id TEXT,status TEXT, completed_at INTEGER);
         INSERT INTO thread_turns VALUES ('a','0','completed',\(now)),('a','1','inProgress',NULL),('b','2','inProgress',NULL);
         """)
@@ -46,6 +46,39 @@ struct Tests {
         try expect(2)
         try expect(0)
         print("history, updates, failures, interruptions, concurrent conversations, duplicates, subagents and automations passed")
+        let alias = "11111111-2222-3333-4444-555555555555"
+        sql("""
+        UPDATE meta.threads SET rollout_path='/tmp/rollout-2026-01-01-\(alias).jsonl' WHERE id='a';
+        INSERT INTO thread_turns VALUES ('\(alias)','new','completed',\(now));
+        """)
+        try expect(1)
+        try expect(0)
+        sql("""
+        INSERT INTO meta.threads VALUES ('\(alias)','automation','vscode',NULL,NULL);
+        INSERT INTO thread_turns VALUES ('\(alias)','auto','completed',\(now));
+        """)
+        try expect(0)
+        var clock = RemoteClock()
+        precondition(clock.receive("RB1 3500 3500",now: 3000) == nil)
+        precondition(clock.receive("RB1 3501 3501",now: 3001) == 3001)
+        precondition(clock.receive("RB1 3502 3502",now: 3010) == nil)
+        precondition(clock.receive("RB1 3510 3501",now: 3010) == nil)
+        precondition(clock.receive("RB1 3510 0",now: 3010) == nil)
+        print("rollout alias, direct source precedence, clock offset and stale delivery passed")
+        if let i = CommandLine.arguments.firstIndex(of: "--ssh-test") {
+            let host = CommandLine.arguments[i+1]
+            var ready = false
+            let watcher = RemoteMonitor(host: host) { status, _ in
+                print(status)
+                ready = status.contains("正在监听")
+            }
+            watcher.start()
+            for _ in 0..<100 where !ready {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+            }
+            watcher.stop()
+            if !ready { exit(1) }
+        }
         if CommandLine.arguments.contains("--douyin-test") {
             let ws = NSWorkspace.shared
             guard NSRunningApplication.runningApplications(withBundleIdentifier:douyinID).isEmpty,

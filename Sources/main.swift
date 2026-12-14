@@ -26,6 +26,9 @@ let app = NSApplication.shared
 final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let state = NSMenuItem()
+    let sshState = NSMenuItem()
+    let host = UserDefaults.standard.string(forKey: "SSHHost") ?? ""
+    var remote: RemoteMonitor?
     let last = NSMenuItem()
     let toggle = NSMenuItem()
     let login = NSMenuItem()
@@ -50,6 +53,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(entry)
         }
         add("歇一会", nil, state)
+        if !host.isEmpty {
+            add("SSH · 正在连接", nil, sshState)
+            sshState.toolTip = host
+        }
         add("任一对话完成后，退出整个抖音")
         add("本次启动后还没有对话完成", nil, last)
         menu.addItem(.separator())
@@ -94,11 +101,30 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func quit() { app.terminate(nil) }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        remote?.stop()
+    }
+
+    func completed(_ end: Int64, source: String) {
+        guard active, abs(Date().timeIntervalSince1970 - Double(end)) < 6 else { return }
+        action += 1
+        let id = action
+        closeDouyin(at:end) { result in
+            guard self.action == id else { return }
+            let time = Date().formatted(date:.omitted, time:.shortened)
+            self.last.title = "\(time) · \(source) · \(result.rawValue)"
+            if result == .declined && self.active { self.icon("exclamationmark.triangle") }
+        }
+    }
+
     @objc func switchMode() {
         active.toggle()
         generation += 1
         timer?.cancel()
         timer = nil
+        remote?.stop()
+        remote = nil
+        sshState.title = "SSH · 已暂停"
         toggle.title = active ? "暂停监听" : "恢复监听"
         if !active {
             state.title = "已暂停 · 不会退出抖音"
@@ -108,6 +134,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         state.title = "正在连接 Codex…"
         icon("cup.and.saucer")
         let token = generation
+        if !host.isEmpty {
+            remote = RemoteMonitor(host: host) { [weak self] status, end in
+                guard let self, self.generation == token else { return }
+                self.sshState.title = status
+                if let end { self.completed(end, source: "SSH") }
+            }
+            remote?.start()
+        }
         let monitor = History(directory:directory)
         let clock = DispatchSource.makeTimerSource(queue:queue)
         clock.schedule(deadline:.now(), repeating:.milliseconds(200), leeway:.milliseconds(20))
@@ -119,18 +153,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 wasOK = true
                 DispatchQueue.main.async {
                     guard self.generation == token else { return }
-                    self.state.title = "正在监听 Codex"
+                    self.state.title = "本机 · 正在监听 Codex"
                     self.icon("cup.and.saucer.fill")
-                    if let end = events.max(), abs(Date().timeIntervalSince1970 - Double(end)) < 6 {
-                        self.action += 1
-                        let id = self.action
-                        closeDouyin(at:end) { result in
-                            guard self.action == id else { return }
-                            let time = Date().formatted(date:.omitted, time:.shortened)
-                            self.last.title = "\(time) · \(result.rawValue)"
-                            if result == .declined && self.active { self.icon("exclamationmark.triangle") }
-                        }
-                    }
+                    if let end = events.max() { self.completed(end, source: "本机") }
                 }
             } catch {
                 guard wasOK != false else { return }

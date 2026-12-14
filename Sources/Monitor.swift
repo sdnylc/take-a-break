@@ -6,6 +6,15 @@ struct MonitorError: Error, CustomStringConvertible {
     init(_ message: String) { description = message }
 }
 
+enum MonitorFiles {
+    static func read(_ name: String) throws -> String {
+        let base = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.resourceURL! :
+            URL(fileURLWithPath: "Resources", isDirectory: true)
+        return try String(contentsOf: base.appendingPathComponent(name), encoding: .utf8)
+    }
+    static let query = Result { try read("completed.sql") }
+}
+
 struct Turn: Hashable {
     let thread: String
     let turn: String
@@ -18,21 +27,20 @@ final class History {
     private var identities: [UInt64] = []
     private var previous: Set<Turn>?
     private var lastPoll = Date.distantPast
-    private let since: Int64
 
     init(directory: URL) {
         files = ["thread_history_1.sqlite", "state_5.sqlite"].map { directory.appendingPathComponent($0) }
-        since = Int64(Date().timeIntervalSince1970) - 2
     }
 
     deinit { sqlite3_close(db) }
 
-    private func query(_ sql: String, row: (OpaquePointer) -> Void = { _ in }) throws {
+    private func query(_ sql: String, since: Int64? = nil, row: (OpaquePointer) -> Void = { _ in }) throws {
         var raw: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &raw, nil) == SQLITE_OK, let statement = raw else {
             throw MonitorError("无法读取 Codex 数据结构")
         }
         defer { sqlite3_finalize(statement) }
+        if let since { sqlite3_bind_int64(statement, 1, since) }
         var rc = sqlite3_step(statement)
         while rc == SQLITE_ROW {
             row(statement)
@@ -53,6 +61,7 @@ final class History {
         sqlite3_close(db)
         db = nil
         identities = []
+        previous = nil
         versions = []
         guard sqlite3_open_v2(files[0].path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK
         else { throw MonitorError("无法打开 Codex 历史") }
@@ -79,14 +88,7 @@ final class History {
             guard next != versions || gap > 5 || gap < 0 else { return [] }
             var current = Set<Turn>()
             var hits: [Int64] = []
-            try query("""
-                SELECT h.thread_id, h.turn_id, h.completed_at
-                FROM main.thread_turns h JOIN meta.threads t ON t.id=h.thread_id
-                WHERE h.status='completed' AND h.completed_at >= \(since)
-                  AND (t.thread_source = 'user' OR
-                       (t.thread_source IS NULL AND t.source IN ('cli','vscode','appServer')))
-                  AND t.agent_path IS NULL
-                """) { stmt in
+            try query(MonitorFiles.query.get(), since: Int64(now.timeIntervalSince1970) - 8) { stmt in
                 let id = Turn(thread: String(cString: sqlite3_column_text(stmt,0)),
                               turn: String(cString: sqlite3_column_text(stmt,1)))
                 current.insert(id)
