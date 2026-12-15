@@ -27,6 +27,14 @@ struct Tests {
             assert(baseline.isEmpty)
             print("live read-only baseline passed in",Date().timeIntervalSince(start))
         }
+        try testAntigravity(folder: folder)
+        try testClaude(folder: folder)
+        if CommandLine.arguments.contains("--antigravity-live") {
+            let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity")
+            let hits = try AntigravityHistory(directory:dir).poll()
+            precondition(hits == [])
+            print("Antigravity live read-only baseline passed")
+        }
         let monitor = History(directory: folder)
         do { _ = try monitor.poll(); fatalError("no db") } catch { print("missing db detected") }
         var writer: OpaquePointer?
@@ -72,18 +80,23 @@ struct Tests {
         """)
         try expect(0)
         var clock = RemoteClock()
-        precondition(clock.receive("RB1 3500 3500",now: 3000) == nil)
-        precondition(clock.receive("RB1 3501 3501",now: 3001) == 3001)
-        precondition(clock.receive("RB1 3502 3502",now: 3010) == nil)
-        precondition(clock.receive("RB1 3510 3501",now: 3010) == nil)
-        precondition(clock.receive("RB1 3510 0",now: 3010) == nil)
+        precondition(clock.receive("RB3 3500 3500 3500 -3",now:3000)?.end == nil)
+        precondition(clock.receive("RB3 3501 3501 -1 -3",now:3001)?.end == 3001)
+        precondition(clock.receive("RB3 3502 3502 0 -3",now:3010)?.end == nil)
+        precondition(clock.receive("RB3 3510 3501 0 -3",now:3010)?.end == nil)
+        let ag = clock.receive("RB3 3510 -1 3510 -3",now:3010)
+        precondition(ag?.source == "Antigravity SSH" && ag?.end == 3010 && ag?.codex == .missing)
+        precondition(clock.receive("RB3 3510 0 0 -3",now:3010)?.end == nil)
+        let cc = clock.receive("RB3 3511 -1 -1 3511",now:3011)
+        precondition(cc?.source == "Claude Code SSH" && cc?.end == 3011 && cc?.claude == .online)
+        precondition(clock.receive("RB3 3512 0 0 -3",now:3012)?.claude == .standby)
         print("rollout alias, direct source precedence, clock offset and stale delivery passed")
         if let i = CommandLine.arguments.firstIndex(of: "--ssh-test") {
             let host = CommandLine.arguments[i+1]
             var ready = false
-            let watcher = RemoteMonitor(host: host) { status, _ in
-                print(status)
-                ready = status == .online
+            let watcher = RemoteMonitor(host: host) { update in
+                print("SSH Codex", update.codex, "Antigravity",update.antigravity, "Claude Code",update.claude)
+                ready = update.codex == .online || update.antigravity == .online || update.claude == .online
             }
             watcher.start()
             for _ in 0..<100 where !ready {

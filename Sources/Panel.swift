@@ -1,17 +1,20 @@
 import SwiftUI
 
 enum Connection: Equatable {
-    case waiting, online, stopped, issue(String)
+    case waiting, standby, online, stopped, missing, issue(String)
     var label: String {
         switch self {
         case .online: return "已连接"
+        case .standby: return "待会话"
         case .waiting: return "连接中"
         case .stopped: return "已暂停"
-        case .issue: return "连接异常"
+        case .issue: return "重试中"
+        case .missing: return "未检测到"
         }
     }
     var explanation: String {
         if case .issue(let message) = self { return message }
+        if self == .standby { return "等待 Claude Code 创建本机或 SSH 会话目录" }
         return label
     }
     var color: Color {
@@ -29,7 +32,11 @@ final class PanelState: ObservableObject {
     @Published var login = false
     @Published var local = Connection.waiting
     @Published var ssh: Connection?
-    @Published var last = "等待 Codex 完成回复"
+    @Published var antigravity = Connection.waiting
+    @Published var antigravitySSH: Connection?
+    @Published var claude = Connection.waiting
+    @Published var claudeSSH: Connection?
+    @Published var last = "等待对话完成"
     @Published var warning = false
     func select(_ value: CompletionMode) {
         mode = value
@@ -53,7 +60,7 @@ private struct ListeningSwitch: ToggleStyle {
                     Circle().fill(.white).padding(2).shadow(color:.black.opacity(0.18),radius:1,y:1)
                 }
         }.buttonStyle(.plain)
-        .accessibilityLabel("监听 Codex")
+        .accessibilityLabel("监听对话")
         .accessibilityValue(configuration.isOn ? "开启" : "关闭")
     }
 }
@@ -80,7 +87,7 @@ struct PanelView: View {
             }
             Spacer()
             Text(state.active ? "监听中" : "已暂停").font(.system(size: 12, weight: .medium))
-            Toggle("监听 Codex", isOn: Binding(get: { state.active }, set: { _ in listen() }))
+            Toggle("监听对话", isOn: Binding(get: { state.active }, set: { _ in listen() }))
                 .labelsHidden().toggleStyle(ListeningSwitch())
                 .help(state.active ? "暂停本机和 SSH 监听" : "恢复监听")
         }
@@ -114,14 +121,36 @@ struct PanelView: View {
         }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    private func status(_ name: String, _ symbol: String, _ connection: Connection) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol).frame(width: 16).foregroundStyle(muted)
-            Text(name).fontWeight(.medium)
-            Spacer(minLength: 4)
-            Circle().fill(connection.color).frame(width: 7, height: 7)
+    private func status(_ connection: Connection) -> some View {
+        HStack(spacing:5) {
+            Circle().fill(connection.color).frame(width:7,height:7)
             Text(connection.label).foregroundStyle(muted)
-        }.font(.system(size:12)).help(connection.explanation)
+        }.help(connection.explanation)
+    }
+
+    private var connections: some View {
+        Grid(alignment:.leading, horizontalSpacing:12, verticalSpacing:9) {
+            GridRow {
+                Text("对话来源").frame(maxWidth:.infinity,alignment:.leading)
+                Label("本机",systemImage:"laptopcomputer")
+                if state.ssh != nil { Label("SSH",systemImage:"server.rack") }
+            }.foregroundStyle(muted).font(.system(size:11,weight:.medium))
+            GridRow {
+                Text("Codex").fontWeight(.medium)
+                status(state.local)
+                if let ssh = state.ssh { status(ssh) }
+            }
+            GridRow {
+                Text("Antigravity").fontWeight(.medium)
+                status(state.antigravity)
+                if let ssh = state.antigravitySSH { status(ssh) }
+            }
+            GridRow {
+                Text("Claude Code").fontWeight(.medium)
+                status(state.claude)
+                if let ssh = state.claudeSSH { status(ssh) }
+            }
+        }.font(.system(size:12))
     }
 
     var body: some View {
@@ -135,13 +164,7 @@ struct PanelView: View {
                     }
                 }
                 VStack(alignment:.leading,spacing:11) {
-                    HStack(spacing:13) {
-                        status("本机", "laptopcomputer", state.local)
-                        if let ssh = state.ssh {
-                            Divider().frame(height:14)
-                            status("SSH", "server.rack", ssh)
-                        }
-                    }
+                    connections
                     Divider()
                     HStack(spacing:7) {
                         Image(systemName: !state.active ? "pause.circle" : state.warning ? "exclamationmark.triangle" : "clock")

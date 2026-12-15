@@ -32,13 +32,14 @@ final class Controller: NSObject, NSApplicationDelegate {
     var remote: RemoteMonitor?
     let queue = DispatchQueue(label:"local.rest.history",qos:.userInitiated)
     var timer: DispatchSourceTimer?
+    var extraTimers: [DispatchSourceTimer] = []
     var active = false
     var generation = 0
     var action = 0
 
     func icon(_ name: String) {
         item.button?.image = NSImage(systemSymbolName:name, accessibilityDescription:"歇一会")
-        item.button?.toolTip = active ? "歇一会 · 本机" + panel.local.label : "歇一会 · 监听已暂停"
+        item.button?.toolTip = active ? "Codex · " + panel.local.label + "  /  Antigravity · " + panel.antigravity.label + "  /  Claude Code · " + panel.claude.label : "歇一会 · 监听已暂停"
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -107,10 +108,39 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     func refreshIcon() {
+        let states = [panel.local, panel.ssh, panel.antigravity, panel.antigravitySSH, panel.claude, panel.claudeSSH].compactMap { $0 }
         if !active { icon("pause.circle") }
-        else if case .issue = panel.local { icon("exclamationmark.triangle") }
-        else if case .issue = panel.ssh { icon("exclamationmark.triangle") }
-        else { icon(panel.local == .online ? "cup.and.saucer.fill" : "cup.and.saucer") }
+        else if states.contains(where: { if case .issue = $0 { return true }; return false }) {
+            icon("exclamationmark.triangle")
+        } else { icon(states.contains(.online) ? "cup.and.saucer.fill" : "cup.and.saucer") }
+    }
+
+    func follow(_ name: String, token: Int, delay: Int, missing: Connection,
+                key: ReferenceWritableKeyPath<PanelState,Connection>, poll: @escaping () throws -> [Int64]?) {
+        let clock = DispatchSource.makeTimerSource(queue:DispatchQueue(label:"local.rest." + name,qos:.utility))
+        clock.schedule(deadline:.now(), repeating:.milliseconds(delay), leeway:.milliseconds(30))
+        var previous: Connection?
+        clock.setEventHandler {
+            let status: Connection
+            var latest: Int64?
+            do {
+                let hits = try poll()
+                status = hits == nil ? missing : .online
+                latest = hits?.max()
+            } catch {
+                status = .issue("无法读取 " + name + " 会话，正在重试")
+            }
+            guard status != previous || latest != nil else { return }
+            previous = status
+            DispatchQueue.main.async { [latest] in
+                guard self.generation == token else { return }
+                self.panel[keyPath:key] = status
+                self.refreshIcon()
+                if let end = latest { self.completed(end, source: name + " 本机") }
+            }
+        }
+        extraTimers.append(clock)
+        clock.resume()
     }
 
     func switchMode() {
@@ -118,20 +148,35 @@ final class Controller: NSObject, NSApplicationDelegate {
         generation += 1
         timer?.cancel()
         timer = nil
+        extraTimers.forEach { $0.cancel() }
+        extraTimers.removeAll()
         remote?.stop()
         remote = nil
         panel.active = active
         panel.local = active ? .waiting : .stopped
         panel.ssh = host.isEmpty ? nil : panel.local
+        panel.antigravity = panel.local
+        panel.antigravitySSH = panel.ssh
+        panel.claude = panel.local
+        panel.claudeSSH = panel.ssh
         refreshIcon()
         guard active else { return }
         let token = generation
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let ag = AntigravityHistory(directory:home.appendingPathComponent(".gemini/antigravity"))
+        let cc = ClaudeHistory()
+        follow("Antigravity",token:token,delay:350,missing:.missing,key:\.antigravity) { try ag.poll() }
+        follow("Claude Code",token:token,delay:700,missing:.standby,key:\.claude) { try cc.poll() }
         if !host.isEmpty {
-            remote = RemoteMonitor(host: host) { [weak self] status, end in
+            remote = RemoteMonitor(host: host) { [weak self] update in
                 guard let self, self.generation == token else { return }
-                self.panel.ssh = status
-                self.refreshIcon()
-                if let end { self.completed(end, source: "SSH") }
+                if self.panel.ssh != update.codex || self.panel.antigravitySSH != update.antigravity || self.panel.claudeSSH != update.claude {
+                    self.panel.ssh = update.codex
+                    self.panel.antigravitySSH = update.antigravity
+                    self.panel.claudeSSH = update.claude
+                    self.refreshIcon()
+                }
+                if let end = update.end { self.completed(end, source: update.source) }
             }
             remote?.start()
         }
@@ -148,7 +193,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                     guard self.generation == token else { return }
                     self.panel.local = .online
                     self.refreshIcon()
-                    if let end = events.max() { self.completed(end, source: "本机") }
+                    if let end = events.max() { self.completed(end, source: "Codex 本机") }
                 }
             } catch {
                 guard wasOK != false else { return }
@@ -156,7 +201,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 let message = String(describing:error)
                 DispatchQueue.main.async {
                     guard self.generation == token else { return }
-                    self.panel.local = .issue("\(message) · 正在重试")
+                    self.panel.local = message.contains("找不到") ? .missing : .issue("\(message) · 正在重试")
                     self.refreshIcon()
                 }
             }
